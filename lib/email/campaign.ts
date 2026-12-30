@@ -14,7 +14,7 @@ export const EMAIL_CATEGORIES: Record<
   MARKETING: {
     label: "Marketing",
     from: "no-reply@ritefolio.in",
-    audience: "Users who haven't unsubscribed. Includes an unsubscribe link.",
+    audience: "Users who opted in to marketing emails and haven't unsubscribed. Includes an unsubscribe link.",
   },
   SERVICE: {
     label: "Service announcement",

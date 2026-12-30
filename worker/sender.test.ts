@@ -62,11 +62,22 @@ before(async () => {
     CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE api_user;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated;
-    CREATE TABLE users (id UUID DEFAULT gen_random_uuid(), email TEXT, name TEXT);
+    CREATE TABLE users (id UUID DEFAULT gen_random_uuid(), email TEXT, name TEXT,
+      signed_up INT DEFAULT 10000, last_sign_in INT DEFAULT 10010);
+    CREATE SCHEMA auth;
+    CREATE VIEW auth.users AS
+      SELECT id, to_timestamp(signed_up) AS created_at,
+             to_timestamp(last_sign_in) AS last_sign_in_at FROM public.users;
     CREATE FUNCTION public."FetchUserSubscriptions"(TEXT, SMALLINT, TEXT, p_start INT, p_limit INT)
-    RETURNS TABLE ("UserId" UUID, "Email" TEXT, "FullName" TEXT, "TotalCount" BIGINT) LANGUAGE sql
-    AS $$ SELECT id, email, name, count(*) OVER () FROM users OFFSET p_start LIMIT p_limit $$;`);
-  for (const file of ["20261228_email_campaigns", "20261229_email_worker"]) {
+    RETURNS TABLE ("UserId" UUID, "Email" TEXT, "FullName" TEXT, "SignedUpOn" INT,
+      "LastSignInOn" INT, "TotalCount" BIGINT) LANGUAGE sql
+    AS $$ SELECT id, email, name, signed_up, last_sign_in, count(*) OVER () FROM users OFFSET p_start LIMIT p_limit $$;`);
+  for (const file of [
+    "20261228_email_campaigns",
+    "20261229_email_worker",
+    "20261230_marketing_consent",
+    "20261231_notification_settings",
+  ]) {
     await db.exec(
       readFileSync(
         new URL(`../db/migrations/${file}.sql`, import.meta.url),
@@ -81,8 +92,10 @@ beforeEach(async () => {
   sent = [];
   onSend = () => {};
   await db.exec(`
-    TRUNCATE "EmailCampaign", "EmailRecipient", "EmailSuppression", "EmailTestSend", users;
-    INSERT INTO users (email, name) VALUES ('a@x.com', 'A'), ('b@x.com', 'B'), ('c@x.com', NULL);`);
+    TRUNCATE "EmailCampaign", "EmailRecipient", "EmailSuppression", "EmailTestSend",
+      "MarketingConsent", users;
+    INSERT INTO users (email, name) VALUES ('a@x.com', 'A'), ('b@x.com', 'B'), ('c@x.com', NULL);
+    SELECT "AddMarketingConsent"(id, email, NULL, '{EMAIL}', 1, 'PROFILE_FORM') FROM users;`);
 });
 
 test("sends one personalised email per user and finishes", async () => {
@@ -147,6 +160,109 @@ test("unsubscribe link works, and late opt-outs are skipped", async () => {
     [ADMIN],
   );
   assert.equal(row.ok, false);
+});
+
+test("marketing goes only to people who opted in", async () => {
+  await db.exec(`
+    TRUNCATE "MarketingConsent", users;
+    INSERT INTO users (email, signed_up, last_sign_in) VALUES
+      ('none@x.com', 10000, 10010), ('phone-only@x.com', 10000, 10010),
+      ('Yes@x.com', 10000, 10010), ('withdrawn@x.com', 10000, 10010),
+      ('campaign@x.com', 10000, 10010), ('unopened@x.com', 10000, NULL),
+      ('existing@x.com', 9000, 10010), ('later@x.com', 20000, 20010);
+    INSERT INTO "MarketingConsent"
+      ("UserId", "Email", "Mobile", "Channel", "Granted", "WordingVersion", "Source", "CreatedOn")
+    SELECT CASE WHEN c.source = 'PROFILE_FORM' THEN u.id END,
+           c.email, '9876543210', c.channel, c.granted, 1, c.source, 9999
+      FROM (VALUES
+        ('phone-only@x.com', 'PHONE', TRUE, 'PROFILE_FORM'),
+        ('yes@x.com', 'EMAIL', TRUE, 'PROFILE_FORM'),
+        ('withdrawn@x.com', 'EMAIL', TRUE, 'PROFILE_FORM'),
+        ('campaign@x.com', 'EMAIL', TRUE, 'CAMPAIGN_FORM'),
+        ('unopened@x.com', 'EMAIL', TRUE, 'CAMPAIGN_FORM'),
+        ('existing@x.com', 'EMAIL', TRUE, 'CAMPAIGN_FORM'),
+        ('later@x.com', 'EMAIL', TRUE, 'CAMPAIGN_FORM')
+      ) c (email, channel, granted, source)
+      JOIN users u ON lower(u.email) = c.email;
+    INSERT INTO "MarketingConsent"
+      ("UserId", "Email", "Channel", "Granted", "WordingVersion", "Source")
+    SELECT id, email, 'EMAIL', FALSE, 1, 'PROFILE_FORM'
+      FROM users WHERE email = 'withdrawn@x.com';`);
+  const audience = (category: string) =>
+    query<{ Email: string }>('SELECT * FROM "FetchEmailAudience"($1)', [category]);
+  assert.deepEqual(
+    (await audience("MARKETING")).map((r) => r.Email),
+    ["campaign@x.com", "yes@x.com"],
+  );
+  assert.equal((await audience("SERVICE")).length, 8);
+});
+
+test("notification settings record changes and drive the audience", async () => {
+  await db.exec('TRUNCATE "MarketingConsent"');
+  const [{ id }] = await query<{ id: string }>(
+    "SELECT id FROM users WHERE email = 'a@x.com'",
+  );
+  const set = (channels: string[], mobile: string | null = "9876543210") =>
+    query('SELECT * FROM "SetMarketingConsent"($1, $2, $3, $4, 1)', [
+      id, "A@x.com", mobile, channels,
+    ]);
+  const granted = async () =>
+    (
+      await query<{ Channel: string }>(
+        'SELECT * FROM "FetchMarketingConsent"($1, $2) WHERE "Granted"',
+        [id, "A@x.com"],
+      )
+    ).map((r) => r.Channel);
+  const rows = async () =>
+    (await query<{ n: number }>('SELECT count(*)::INT n FROM "MarketingConsent"'))[0].n;
+  const audience = async () =>
+    (
+      await query<{ Email: string }>(`SELECT * FROM "FetchEmailAudience"('MARKETING')`)
+    ).map((r) => r.Email);
+
+  assert.deepEqual(await granted(), []);
+  assert.deepEqual(await set(["EMAIL", "SMS"]), []);
+  assert.deepEqual(await granted(), ["EMAIL", "SMS"]);
+  assert.deepEqual(await audience(), ["a@x.com"]);
+
+  assert.deepEqual(await set(["EMAIL", "SMS"]), []); // unchanged: nothing recorded
+  assert.equal(await rows(), 2);
+
+  // A new number stops the old one.
+  assert.deepEqual(await set(["EMAIL", "SMS"], "9000000000"), [
+    { StoppedChannel: "SMS", StoppedMobile: "9876543210" },
+  ]);
+  assert.deepEqual(await set(["EMAIL"], null), [
+    { StoppedChannel: "SMS", StoppedMobile: "9000000000" },
+  ]);
+  assert.equal(await rows(), 4);
+
+  // Withdrawing also reaches a campaign that is already queued.
+  const id1 = await queued("MARKETING");
+  await set([], null);
+  await makeSender().run();
+  assert.equal(sent.length, 0);
+  assert.deepEqual(await status(id1), ["SENT", 0, 0, 1]);
+
+  // Opting back in works, and so does the link in the next email.
+  await set(["EMAIL"], null);
+  await queued("MARKETING");
+  await makeSender().run();
+  assert.deepEqual(sent.map((e) => e.to), ["a@x.com"]);
+  const token = new URL(sent[0].unsubscribeUrl!).searchParams.get("token");
+  const before = await rows();
+  await query('SELECT "UnsubscribeEmail"($1)', [token]);
+  await query('SELECT "UnsubscribeEmail"($1)', [token]);
+  assert.equal(await rows(), before + 1);
+  assert.deepEqual(await granted(), []);
+  const add = (userId: string | null, source: string) =>
+    query(`SELECT "AddMarketingConsent"($1, 'a@x.com', NULL, '{EMAIL}', 1, $2)`, [
+      userId, source,
+    ]);
+  await add(null, "CAMPAIGN_FORM"); // anyone could have typed the address
+  assert.deepEqual(await audience(), []);
+  await add(id, "PROFILE_FORM");
+  assert.deepEqual(await audience(), ["a@x.com"]);
 });
 
 test("a refused recipient doesn't stop the others", async () => {
@@ -276,6 +392,8 @@ test("browser-facing roles have no access", async () => {
         'SELECT * FROM "FetchEmailCampaigns"(0, 1)',
         `SELECT "UnsubscribeEmail"('${ADMIN}')`,
         `SELECT "SuppressEmail"('a@x.com', 'BOUNCED')`,
+        `SELECT * FROM "FetchMarketingConsent"('${ADMIN}', 'a@x.com')`,
+        `SELECT * FROM "SetMarketingConsent"('${ADMIN}', 'a@x.com', NULL, '{}', 1)`,
       ]) {
         await assert.rejects(query(sql), /permission denied/);
       }

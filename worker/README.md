@@ -8,7 +8,10 @@ database every minute, so a lost queue message only delays an email.
 
 Before the first deploy, run the `Email*` scripts from `capital-gains/admins` in the
 `postgres-schema-management` repository: `table/EmailCampaign.sql` first, then the
-other three tables, then the nine functions.
+other three `Email*` tables, `table/MarketingConsent.sql`, the nine `Email*` functions,
+then `AddMarketingConsent`, `FetchMarketingConsent` and `SetMarketingConsent`. If you
+already ran the `Email*` scripts, run `db/migrations/20261230_marketing_consent.sql` and
+`20261231_notification_settings.sql` from this repository instead.
 
 Create a service from this repository. Leave the root directory unset, because
 the worker also uses `lib/email`. Use one replica, turn off serverless/sleep, and
@@ -22,29 +25,28 @@ don't add a public domain.
 | `RABBITMQ_URL` | same as the admin app |
 | `AWS_REGION` | the SES region, e.g. `ap-south-1` |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | an IAM user allowed only `ses:SendEmail` |
-| `UNSUBSCRIBE_URL` | the main app's page, `https://...`; marketing waits until this is set |
+| `UNSUBSCRIBE_URL` | `https://www.ritefolio.in/unsubscribe` (keep the `www`: one-click unsubscribe must not hit a redirect); marketing waits until this is set |
 | `EMAIL_RATE_PER_SECOND` | optional, default `5`; keep it below the SES limit |
 | `SES_CONFIGURATION_SET` | optional; needed if bounce events use a configuration set |
 
-## What the main app must provide
+## Main app (`stock-diary`)
 
 **Unsubscribe page** at `UNSUBSCRIBE_URL`. Emails link to it with `?token=<uuid>`.
-No login should be required.
+Test emails use `token=test`, which shows the "link isn't valid" message.
 
-- `GET`: show a page with an "Unsubscribe" button. Don't unsubscribe on `GET`,
-  because email security scanners open links automatically.
-- `POST`: run `SELECT public."UnsubscribeEmail"($1)` with the token from the query
-  string and return 200. Mail apps send this request directly, so it must not
-  need a CSRF token.
-- Test emails use `token=test`. Treat any token that isn't a UUID as an invalid link.
+**SES bounce webhook** at `POST /ses-webhook` on the API. It blocks addresses that
+bounce permanently or complain. To connect it:
 
-**SES bounce webhook**, subscribed to an SNS topic for bounces and complaints.
-Verify the SNS signature first, then for each affected address:
-
-- permanent bounce: `SELECT public."SuppressEmail"($1, 'BOUNCED')`
-- complaint: `SELECT public."SuppressEmail"($1, 'COMPLAINED')`
-
-Ignore temporary bounces.
+1. In SNS, create a **Standard** topic in the same region as SES. Its access policy
+   must let `ses.amazonaws.com` run `sns:Publish`.
+2. On the API's Railway service, set `SES_SNS_TOPIC_ARN` to the topic's ARN and deploy.
+3. In SNS, add an HTTPS subscription to `https://<api-domain>/ses-webhook`. Leave raw
+   message delivery off. It should change to "Confirmed" by itself.
+4. In SES, open the `ritefolio.in` identity > Notifications > Feedback notifications,
+   and choose the topic for both bounces and complaints.
+5. Send to `bounce@simulator.amazonses.com` from the SES console, with
+   `no-reply@ritefolio.in` as the sender. The address should then appear in
+   `public."EmailSuppression"`.
 
 ## Failures
 
