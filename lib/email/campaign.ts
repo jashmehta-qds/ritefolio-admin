@@ -1,5 +1,5 @@
 // Shared by the API routes and the admin page. Limits match the CHECK
-// constraints in db/migrations/20261228_email_campaigns.sql.
+// constraints on public."EmailCampaign".
 export const SUBJECT_MAX = 200;
 export const BODY_MAX = 20000;
 export const TERMS_VERSION_MAX = 50;

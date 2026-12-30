@@ -6,7 +6,9 @@ database every minute, so a lost queue message only delays an email.
 
 ## Deploy on Railway
 
-Before the first deploy, run both `db/migrations/*_email_*.sql` files in order.
+Before the first deploy, run the `Email*` scripts from `capital-gains/admins` in the
+`postgres-schema-management` repository: `table/EmailCampaign.sql` first, then the
+other three tables, then the nine functions.
 
 Create a service from this repository. Leave the root directory unset, because
 the worker also uses `lib/email`. Use one replica, turn off serverless/sleep, and

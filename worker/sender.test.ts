@@ -59,7 +59,7 @@ const lastError = async (id: string) =>
 
 before(async () => {
   await db.exec(`
-    CREATE ROLE anon; CREATE ROLE authenticated;
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE api_user;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated;
     CREATE TABLE users (id UUID DEFAULT gen_random_uuid(), email TEXT, name TEXT);
