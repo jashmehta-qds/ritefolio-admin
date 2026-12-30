@@ -35,6 +35,7 @@ import {
   FiChevronsRight,
   FiMoreHorizontal,
   FiUsers,
+  FiMail,
 } from "react-icons/fi";
 import { LiaExchangeAltSolid } from "react-icons/lia";
 
@@ -62,6 +63,11 @@ const navigationConfig: NavigationConfig = [
     label: "Users",
     href: "/users",
     icon: <FiUsers className="text-xl" />,
+  },
+  {
+    label: "Emails",
+    href: "/emails",
+    icon: <FiMail className="text-xl" />,
   },
   {
     label: "Currency",
