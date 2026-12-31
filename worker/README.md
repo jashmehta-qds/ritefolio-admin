@@ -42,8 +42,9 @@ bounce permanently or complain. To connect it:
 2. On the API's Railway service, set `SES_SNS_TOPIC_ARN` to the topic's ARN and deploy.
 3. In SNS, add an HTTPS subscription to `https://<api-domain>/ses-webhook`. Leave raw
    message delivery off. It should change to "Confirmed" by itself.
-4. In SES, open the `ritefolio.in` identity > Notifications > Feedback notifications,
-   and choose the topic for both bounces and complaints.
+4. In SES, open the `no-reply@ritefolio.in` identity > Notifications > Feedback
+   notifications, and choose the topic for both bounces and complaints. Do the same on
+   `ritefolio.in`. SES uses the address's own settings over the domain's when both exist.
 5. Send to `bounce@simulator.amazonses.com` from the SES console, with
    `no-reply@ritefolio.in` as the sender. The address should then appear in
    `public."EmailSuppression"`.
